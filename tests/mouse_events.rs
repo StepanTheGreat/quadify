@@ -1,14 +1,11 @@
 use bevy_app::{prelude::*, AppExit};
 use bevy_ecs::prelude::*;
-use bevy_input::{mouse::*, prelude::*};
 use quadify::prelude::*;
 
-const INPUT_NEEDED: u32 = 4;
+const INPUT_NEEDED: u32 = 3;
 
 #[derive(Resource)]
 struct InputReceived(u32);
-
-//TODO: Add mouse position, mouse wheel resource check,
 
 #[test]
 fn main() {
@@ -25,45 +22,37 @@ fn main() {
 		.add_systems(Startup, || {
 			println!("Hi, this is an interactive mouse input test. Please move, click and scroll your mouse!");
 		})
-		.add_systems(Update, (mouse_btn_events, mouse_motion_events, mouse_scroll_events, mouse_button, close_when_received_all))
+		.add_systems(Update, (mouse_btn_events, mouse_motion_events, mouse_scroll_events, close_when_received_all))
 		.run();
 }
 
 fn close_when_received_all(received: Res<InputReceived>, mut quit_events: EventWriter<AppExit>) {
 	if received.0 == INPUT_NEEDED {
-		quit_events.send(AppExit);
+		quit_events.send(AppExit::Success);
 		println!("Received all events!");
 	}
 }
 
-fn mouse_btn_events(mbtn_events: EventReader<MouseButtonInput>, mut received: ResMut<InputReceived>, mut is_done: Local<bool>) {
-	if !*is_done && !mbtn_events.is_empty() {
+fn mouse_btn_events(btn_events: EventReader<MouseButtonEvent>, mut received: ResMut<InputReceived>, mut is_done: Local<bool>) {
+	if !*is_done && !btn_events.is_empty() {
 		*is_done = true;
 		received.0 += 1;
-		println!("1: Mouse button event received!");
+		println!("{}: Mouse button event received!", received.0);
 	}
 }
 
-fn mouse_motion_events(mmotion_events: EventReader<MouseMotion>, mut received: ResMut<InputReceived>, mut is_done: Local<bool>) {
-	if !*is_done && !mmotion_events.is_empty() {
+fn mouse_motion_events(motion_events: EventReader<MouseMotionEvent>, mut received: ResMut<InputReceived>, mut is_done: Local<bool>) {
+	if !*is_done && !motion_events.is_empty() {
 		*is_done = true;
 		received.0 += 1;
-		println!("2: Mouse motion event received!");
+		println!("{}: Mouse motion event received!", received.0);
 	}
 }
 
-fn mouse_scroll_events(mscroll_events: EventReader<MouseWheel>, mut received: ResMut<InputReceived>, mut is_done: Local<bool>) {
-	if !*is_done && !mscroll_events.is_empty() {
+fn mouse_scroll_events(scroll_events: EventReader<MouseWheelEvent>, mut received: ResMut<InputReceived>, mut is_done: Local<bool>) {
+	if !*is_done && !scroll_events.is_empty() {
 		*is_done = true;
 		received.0 += 1;
-		println!("3: Mouse wheel event received!");
-	}
-}
-
-fn mouse_button(mbtn: Res<ButtonInput<MouseButton>>, mut received: ResMut<InputReceived>, mut is_done: Local<bool>) {
-	if !*is_done && mbtn.pressed(MouseButton::Left) {
-		*is_done = true;
-		received.0 += 1;
-		println!("4: Mouse button resource works!");
+		println!("{}: Mouse wheel event received!", received.0);
 	}
 }

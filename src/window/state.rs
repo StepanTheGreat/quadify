@@ -1,29 +1,24 @@
 use bevy_app::*;
-use bevy_ecs::{change_detection::DetectChangesMut, entity::Entity, schedule::ScheduleLabel, system::Resource};
-use bevy_input::{keyboard::NativeKeyCode, mouse::MouseScrollUnit, prelude::*, ButtonState};
-use glam::{vec2, Vec2};
-use miniquad::{window, EventHandler};
+use bevy_ecs::{
+	change_detection::{DetectChanges, DetectChangesMut},
+	schedule::ScheduleLabel,
+	system::Resource,
+};
+use glam::vec2;
 
-use super::conversions::{mq_to_bevy_char, mq_to_bevy_keycode, mq_to_bevy_logical_key, mq_to_bevy_mbtn, mq_to_bevy_tch};
 use super::events;
 use crate::render::RenderingBackend;
 
 /// General `miniquad` state handler for the entire app. It stores bevy's [`App`], manages its event loop and so on
 pub(crate) struct QuadifyState {
 	app: App,
-	mouse_position: Option<Vec2>,
-	window_entity: Entity,
 }
 
 impl QuadifyState {
 	/// Creates a new `QuadifyState` object
-	pub(crate) fn new(mut app: App, window_entity: Entity) -> Self {
+	pub(crate) fn new(mut app: App) -> Self {
 		app.insert_non_send_resource(RenderingBackend::new());
-		Self {
-			app,
-			mouse_position: None,
-			window_entity,
-		}
+		Self { app }
 	}
 }
 
@@ -42,33 +37,23 @@ pub(crate) struct MiniquadPrepareDraw;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, ScheduleLabel)]
 pub(crate) struct MiniquadEndDraw;
 
-/// Special Schedule called directly inside the Mouse Event handler.
-/// Allows users to run higher privilege code on the Web, as the Systems are run in the event listener's context.
-/// Use this, [`MiniquadMouseMotionSchedule`] and the [`MiniquadKeyDownSchedule`] Schedule to call `requestFullScreen` and other such Web APIs.
-/// Such a Schedule has the least input latency from user input, and could serve such a low-latency purpose outside the web too.
-/// These input Schedules are run by with Single Threaded Executor.
-/// These Systems also don't have access to other Events, as they are run too early in the Update Cycle, before other Events are created.
+/// Runs in the Event Listeners Context on the Web, use this schedule to call `requestFullScreen` and other protected Web APIs.
+/// Runs very early in the schedule, so Resources and Events will be from the previous frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, ScheduleLabel)]
-pub struct MiniquadMouseDownSchedule;
-
-/// Similar to [`MiniquadMouseDownSchedule`] but runs within the `key_down_event` handler.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, ScheduleLabel)]
-pub struct MiniquadKeyDownSchedule;
-
-/// Similar to [`MiniquadMouseDownSchedule`] but runs within the `mouse_motion` handler.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, ScheduleLabel)]
-pub struct MiniquadMouseMotionSchedule;
+pub struct MiniquadPrivilegedSchedule;
 
 /// Run when the user requests to quit the application, use this to set [`AcceptQuitRequest`]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, ScheduleLabel)]
 pub struct MiniquadQuitRequestedSchedule;
 
-/// Use this to cancel a `quit` request.
-/// `true` to quit, `false` to cancel
+/// The user is requesting to quit the application. `accept` can cancel the request, and status is the exit code
 #[derive(Debug, Resource)]
-pub struct AcceptQuitRequest(pub bool);
+pub struct QuitRequested {
+	pub accept: bool,
+	pub status: u8,
+}
 
-impl EventHandler for QuadifyState {
+impl miniquad::EventHandler for QuadifyState {
 	// Called every frame
 	fn update(&mut self) {
 		self.app.update();
@@ -76,21 +61,21 @@ impl EventHandler for QuadifyState {
 
 	// Called on every frame if App has an active surface
 	fn draw(&mut self) {
-		self.app.world.run_schedule(MiniquadPrepareDraw);
-		self.app.world.run_schedule(MiniquadDraw);
+		self.app.world_mut().run_schedule(MiniquadPrepareDraw);
+		self.app.world_mut().run_schedule(MiniquadDraw);
 	}
 
 	// WM Events
 	fn window_minimized_event(&mut self) {
-		self.app.world.send_event(events::WindowEvent::Minimized);
+		self.app.world_mut().send_event(events::WindowEvent::Minimized);
 	}
 
 	fn window_restored_event(&mut self) {
-		self.app.world.send_event(events::WindowEvent::Restored);
+		self.app.world_mut().send_event(events::WindowEvent::Restored);
 	}
 
 	fn resize_event(&mut self, width: f32, height: f32) {
-		if let Some(mut props) = self.app.world.get_resource_mut::<events::WindowProperties>() {
+		if let Some(mut props) = self.app.world_mut().get_resource_mut::<events::WindowProperties>() {
 			// to avoid infinite looping once WindowProperties is applied to the miniquad::window
 			let props = props.bypass_change_detection();
 
@@ -98,114 +83,109 @@ impl EventHandler for QuadifyState {
 			props.height = height as u32;
 		}
 
-		self.app.world.send_event(events::WindowEvent::Resized { width, height });
-	}
-
-	fn quit_requested_event(&mut self) -> bool {
-		self.app.world.run_schedule(MiniquadQuitRequestedSchedule);
-		self.app.world.resource::<AcceptQuitRequest>().0
-	}
-
-	// File Drag and Drop
-	fn files_dropped_event(&mut self) {
-		self.app
-			.world
-			.send_event_batch((0..window::dropped_file_count()).map(|i| {
-				let path = window::dropped_file_path(i);
-				let bytes = window::dropped_file_bytes(i);
-
-				events::DroppedFileEvent { path, bytes }
-			}))
-			.unwrap();
+		self.app.world_mut().send_event(events::WindowEvent::Resized { width, height });
 	}
 
 	// Mouse Events
-	fn mouse_button_down_event(&mut self, button: miniquad::MouseButton, _x: f32, _y: f32) {
-		self.app.world.send_event(bevy_input::mouse::MouseButtonInput {
-			button: mq_to_bevy_mbtn(button),
-			state: ButtonState::Pressed,
-			window: self.window_entity,
+	fn mouse_button_down_event(&mut self, button: miniquad::MouseButton, x: f32, y: f32) {
+		self.app.world_mut().send_event(events::MouseButtonEvent {
+			position: glam::vec2(x, y),
+			button,
+			released: false,
 		});
+		self.app.world_mut().run_schedule(MiniquadPrivilegedSchedule);
+	}
 
-		self.app.world.run_schedule(MiniquadMouseDownSchedule);
+	fn mouse_button_up_event(&mut self, button: miniquad::MouseButton, x: f32, y: f32) {
+		self.app.world_mut().send_event(events::MouseButtonEvent {
+			position: glam::vec2(x, y),
+			button,
+			released: true,
+		});
+		self.app.world_mut().run_schedule(MiniquadPrivilegedSchedule);
 	}
 
 	fn mouse_motion_event(&mut self, x: f32, y: f32) {
+		let world_mut = self.app.world_mut();
+
 		// x and y are the absolute mouse position, not the delta
+		let (first_run, previous) = world_mut.get_resource_ref::<events::CursorProperties>().map(|r| (r.is_added(), r.position)).unwrap();
 		let current = vec2(x, y);
-		let previous = self.mouse_position.get_or_insert(current);
 
-		// only send mouse motion events if the mouse has moved
-		if current != *previous {
-			let delta = vec2(x, y) - *previous;
-			self.app.world.send_event(bevy_input::mouse::MouseMotion { delta });
+		// only send mouse motion events if the mouse has moved and not start of application
+		if current != previous && !first_run {
+			world_mut.send_event(events::MouseMotionEvent { delta: current - previous });
 		}
 
-		if let Some(mut props) = self.app.world.get_resource_mut::<events::WindowProperties>() {
-			props.bypass_change_detection().cursor_position = current;
-		}
+		// update MousePosition Resource
+		let mut cursor = world_mut.get_resource_mut::<events::CursorProperties>().unwrap();
+		cursor.position = current;
 
-		self.mouse_position = Some(current);
-		self.app.world.run_schedule(MiniquadMouseMotionSchedule);
-	}
-
-	fn mouse_button_up_event(&mut self, button: miniquad::MouseButton, _x: f32, _y: f32) {
-		self.app.world.send_event(bevy_input::mouse::MouseButtonInput {
-			button: mq_to_bevy_mbtn(button),
-			state: ButtonState::Released,
-			window: self.window_entity,
-		});
-
-		self.app.world.run_schedule(MiniquadMouseDownSchedule);
+		world_mut.run_schedule(MiniquadPrivilegedSchedule);
 	}
 
 	fn mouse_wheel_event(&mut self, x: f32, y: f32) {
-		self.app.world.send_event(bevy_input::mouse::MouseWheel {
-			unit: MouseScrollUnit::Pixel,
-			x,
-			y,
-			window: self.window_entity,
-		});
+		self.app.world_mut().send_event(events::MouseWheelEvent { delta: glam::vec2(x, y) });
 	}
 
 	// Touch Events
 	fn touch_event(&mut self, phase: miniquad::TouchPhase, id: u64, x: f32, y: f32) {
-		self.app.world.send_event(bevy_input::touch::TouchInput {
-			phase: mq_to_bevy_tch(phase),
-			position: Vec2 { x, y },
+		self.app.world_mut().send_event(events::TouchEvent {
+			phase,
 			id,
-			force: None,
-			window: self.window_entity,
+			position: glam::vec2(x, y),
 		});
 	}
 
 	// Keyboard Events
-	fn char_event(&mut self, character: char, _mods: miniquad::KeyMods, _repeat: bool) {
-		self.app.world.send_event(bevy_input::keyboard::KeyboardInput {
-			key_code: KeyCode::Unidentified(NativeKeyCode::Unidentified),
-			state: ButtonState::Pressed, // ! Could be another bug, since the char state would always be `ButtonState::Pressed`
-			logical_key: mq_to_bevy_char(character),
-			window: self.window_entity,
+	fn char_event(&mut self, character: char, mods: miniquad::KeyMods, repeat: bool) {
+		self.app.world_mut().send_event(events::KeyCharEvent { character, repeat, mods });
+	}
+
+	fn key_down_event(&mut self, keycode: miniquad::KeyCode, mods: miniquad::KeyMods, repeat: bool) {
+		self.app.world_mut().send_event(events::KeyCodeEvent {
+			keycode,
+			mods,
+			repeat,
+			released: false,
+		});
+		self.app.world_mut().run_schedule(MiniquadPrivilegedSchedule);
+	}
+
+	fn key_up_event(&mut self, keycode: miniquad::KeyCode, mods: miniquad::KeyMods) {
+		self.app.world_mut().send_event(events::KeyCodeEvent {
+			keycode,
+			mods,
+			repeat: false,
+			released: true,
 		});
 	}
 
-	fn key_down_event(&mut self, keycode: miniquad::KeyCode, _mods: miniquad::KeyMods, _repeat: bool) {
-		self.app.world.send_event(bevy_input::keyboard::KeyboardInput {
-			key_code: mq_to_bevy_keycode(keycode),
-			state: ButtonState::Pressed,
-			logical_key: mq_to_bevy_logical_key(keycode),
-			window: self.window_entity,
-		});
+	// File Drag n' Drop
+	fn files_dropped_event(&mut self, paths: Vec<std::path::PathBuf>, bytes: Option<Vec<Vec<u8>>>) {
+		let world = self.app.world_mut();
+		match bytes {
+			Some(s) => {
+				debug_assert!(paths.len() == s.len());
+				for (path, bytes) in paths.into_iter().zip(s.into_iter()) {
+					world.send_event(events::DroppedFileEvent { path, bytes: Some(bytes) });
+				}
+			}
+			None => {
+				for path in paths {
+					world.send_event(events::DroppedFileEvent { path, bytes: None });
+				}
+			}
+		}
 
-		self.app.world.run_schedule(MiniquadKeyDownSchedule);
+		world.run_schedule(MiniquadPrivilegedSchedule);
 	}
 
-	fn key_up_event(&mut self, keycode: miniquad::KeyCode, _mods: miniquad::KeyMods) {
-		self.app.world.send_event(bevy_input::keyboard::KeyboardInput {
-			key_code: mq_to_bevy_keycode(keycode),
-			state: ButtonState::Released,
-			logical_key: mq_to_bevy_logical_key(keycode),
-			window: self.window_entity,
-		});
+	// App Quit
+	fn quit_requested_event(&mut self) -> bool {
+		self.app.world_mut().run_schedule(MiniquadQuitRequestedSchedule);
+
+		// extract results from schedule
+		self.app.world_mut().resource::<QuitRequested>().accept
 	}
 }
